@@ -1,26 +1,31 @@
+import { calculateEpley1RM, evaluateProgressiveOverload } from '../utils/fitnessCalculations';
 import type { BaselineSet, LoggedExercise, LoggedSet, Unit, Workout } from '../types';
 
 const LB = 2.2046226218;
 export const toUnit = (kg: number, unit: Unit) => Math.round((unit === 'kg' ? kg : kg * LB) * 10) / 10;
 export const toKg = (v: number, unit: Unit) => (unit === 'kg' ? v : v / LB);
-/** Epley estimated one-rep max. */
-export const e1rm = (kg: number, reps: number) => (reps === 1 ? kg : kg * (1 + reps / 30));
+export const e1rm = calculateEpley1RM;
+
+/** A goal of 8 means a range of 8 to 12 reps. */
+export const repRange = (goal: number) => ({ min: goal, max: goal + 4 });
+
+/** Oldest first, in the shape the strength engine reads. */
+export const logsFor = (history: Workout[], exerciseId: string, unit: Unit) =>
+  [...history].sort((a, b) => a.date - b.date).flatMap((w) => w.exercises.filter((e) => e.exerciseId === exerciseId)
+    .map((e) => ({ date: w.date, sets: e.sets.map((s) => ({ weight: toUnit(s.kg, unit), reps: s.reps })) })));
 
 /** Past logs for one exercise, newest first. */
 export const historyFor = (history: Workout[], exerciseId: string): LoggedExercise[] =>
   [...history].sort((a, b) => b.date - a.date)
     .flatMap((w) => w.exercises.filter((e) => e.exerciseId === exerciseId));
 
-/**
- * True when the last 2 sessions used the same top weight and every planned set
- * was completed at that weight or above with the target reps.
- */
+/** Top set reached the top of the range in the last 2 sessions at the same weight. */
 export function shouldOverload(history: Workout[], exerciseId: string): boolean {
-  const last = historyFor(history, exerciseId).slice(0, 2);
-  if (last.length < 2 || last.some((e) => !e.targetReps)) return false; // no rep goal for to-failure sets
-  const top = last.map((e) => Math.max(...e.sets.map((s) => s.kg)));
-  if (top[0] <= 0 || Math.abs(top[0] - top[1]) > 0.1) return false;
-  return last.every((e) => e.sets.length >= e.plannedSets && e.sets.every((s) => s.reps >= e.targetReps));
+  const goal = historyFor(history, exerciseId)[0]?.targetReps;
+  if (!goal) return false; // no rep goal for to-failure sets
+  const logs = logsFor(history, exerciseId, 'kg');
+  // bodyweight sets have no load to increase
+  return logs[logs.length - 1].sets.some((x) => x.weight > 0) && evaluateProgressiveOverload(logs, repRange(goal)).shouldProgress;
 }
 
 /** Baseline rows that have both a weight and reps. */
@@ -43,9 +48,9 @@ export function suggest(history: Workout[], baselines: Record<string, BaselineSe
   const reps = targetReps || 10;
   const current = toUnit(top, unit);
   if (shouldOverload(history, id))
-    return { weight: current + stepFor(unit), reps, note: 'You hit every rep 2 sessions in a row, so move up.' };
+    return { weight: current + stepFor(unit), reps, note: 'You topped your rep range 2 sessions in a row, so move up.' };
   if (prev.some((s) => s.kg >= top - 0.1 && s.reps >= reps))
-    return { weight: current, reps, note: `Hit ${reps} reps on every set 2 sessions in a row, then add ${stepFor(unit)} ${unit}.` };
+    return { weight: current, reps, note: `Reach ${repRange(reps).max} reps on your top set 2 sessions in a row, then add ${stepFor(unit)} ${unit}.` };
   const best = Math.max(...prev.map((s) => e1rm(s.kg, s.reps)));
   const weight = Math.min(current, loadable(toUnit(best / (1 + reps / 30), unit), unit));
   return { weight, reps, note: `Use this to reach all ${reps} reps with good form.` };
